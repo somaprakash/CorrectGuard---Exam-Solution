@@ -1,8 +1,6 @@
 # CorrectGuard---Exam-Solution
 # ExamGuard: locked online examination panel
 
-A TCS-iON-style exam site you host yourself.
-
 **Candidates**
 - Open a personal link and fill in their details form.
 - Read the instructions and click **Start**. The exam goes full screen and the timer starts. It cannot be paused, restarted or undone.
@@ -100,7 +98,6 @@ There is **no special port**. The link is just `https://exam.yourdomain.com/...`
 
 A normal browser page **cannot** physically prevent everything. ExamGuard makes cheating hard and **records** attempts, but:
 
-- It cannot stop Alt+Tab, Ctrl+W/Ctrl+T, a second monitor, a phone camera, remote-desktop tools or a virtual machine. It can only detect most window/tab changes and log them.
 - Browsers always let users leave full screen. We detect it instantly, show a blocking warning, count it and auto-submit after the limit.
 - A candidate can share their personal link. Logging in again on another device logs the first one out and leaves an entry in the log, but link-sharing cannot be fully prevented without identity checks.
 
