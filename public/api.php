@@ -68,8 +68,8 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
     out(['ok' => false, 'error' => 'method', 'message' => 'POST only.'], 405);
 }
 $in = json_decode((string) file_get_contents('php://input'), true);
-if (!is_array($in)) {
-    $in = [];
+if (!is_array($in) || !$in) {
+    $in = $_POST ?: [];          // media uploads are multipart form posts
 }
 $token = (string) ($_SERVER['HTTP_X_CSRF_TOKEN'] ?? ($in['_csrf'] ?? ''));
 if (!csrf_check($token)) {
@@ -90,6 +90,13 @@ $sid = (int) $student['id'];
 try {
     /* ---- begin: start a new attempt (irreversible) or resume the running one ---- */
     if ($action === 'begin') {
+        if (!browser_ok($exam)) {
+            out(['ok' => false, 'error' => 'browser', 'message' => 'This exam must be taken in Google Chrome or Microsoft Edge.'], 403);
+        }
+        $seb = seb_state($exam);
+        if ($seb !== 'ok' && $seb !== 'off') {
+            out(['ok' => false, 'error' => 'seb', 'message' => 'This exam can only be opened in Safe Exam Browser.'], 403);
+        }
         $attempt = get_attempt($examId, $sid);
         if ($attempt) {
             $attempt = finalize_if_expired($attempt);
@@ -169,6 +176,25 @@ try {
             out(finished_payload($exam, $attempt));
         }
         out(['ok' => true, 'counted' => (bool) $counted, 'violations' => (int) $attempt['violations'], 'max' => $max, 'remaining' => attempt_remaining($attempt)]);
+    }
+
+    if ($action === 'media') {
+        $kind = (string) ($in['kind'] ?? '');
+        $wanted = ['cam' => 'proctor_cam', 'screen' => 'proctor_screen', 'audio' => 'proctor_mic'];
+        if (!isset($wanted[$kind]) || !(int) $exam[$wanted[$kind]]) {
+            out(['ok' => false, 'error' => 'media', 'message' => 'Not requested for this exam.'], 400);
+        }
+        if (!$withinTime || empty($_FILES['file']) || (int) $_FILES['file']['error'] !== UPLOAD_ERR_OK) {
+            out(['ok' => false, 'error' => 'media', 'message' => 'No file received.'], 400);
+        }
+        // keep a runaway client from filling the disk: at most one capture per 3 s per kind, 6000 files per attempt
+        if ((int) q_val('SELECT COUNT(*) FROM media WHERE attempt_id = ? AND kind = ? AND created_at >= ?', [$attemptId, $kind, time() - 3]) > 0
+            || (int) q_val('SELECT COUNT(*) FROM media WHERE attempt_id = ?', [$attemptId]) >= 6000) {
+            out(['ok' => true, 'skipped' => true]);
+        }
+        $mid = save_media($attemptId, $kind, (string) $_FILES['file']['tmp_name']);
+        touch_attempt($attemptId);
+        out($mid ? ['ok' => true, 'id' => $mid] : ['ok' => false, 'error' => 'media', 'message' => 'File rejected.'], $mid ? 200 : 400);
     }
 
     if ($action === 'submit') {

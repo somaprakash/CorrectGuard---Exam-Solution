@@ -133,6 +133,11 @@ function schema_statements(string $drv): array
             access $S NOT NULL DEFAULT 'assigned',
             available_from $TS, available_until $TS, fixed_end INTEGER NOT NULL DEFAULT 1,
             pass_marks $R, profile_std $S, profile_custom TEXT,
+            require_seb INTEGER NOT NULL DEFAULT 0, seb_keys TEXT,
+            proctor_cam INTEGER NOT NULL DEFAULT 0, proctor_mic INTEGER NOT NULL DEFAULT 0,
+            proctor_screen INTEGER NOT NULL DEFAULT 0, single_screen INTEGER NOT NULL DEFAULT 0,
+            snap_interval INTEGER NOT NULL DEFAULT 20,
+            browsers $S NOT NULL DEFAULT 'any', open_link INTEGER NOT NULL DEFAULT 0, open_token $S,
             created_at $TS NOT NULL)$eng",
 
         "CREATE TABLE IF NOT EXISTS exam_candidates(
@@ -182,8 +187,53 @@ function schema_statements(string $drv): array
             UNIQUE(attempt_id, client_id),
             FOREIGN KEY(attempt_id) REFERENCES attempts(id) ON DELETE CASCADE)$eng",
 
+        media_table_sql($drv),
+
         "CREATE TABLE IF NOT EXISTS login_failures(id $ID, ip $S NOT NULL, created_at $TS NOT NULL)$eng",
     ];
+}
+
+/** Proctoring captures (webcam / screen JPEGs and audio clips). The files live in data/media, never in public/. */
+function media_table_sql(string $drv): string
+{
+    $my  = $drv === 'mysql';
+    $ID  = $my ? 'BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY' : 'INTEGER PRIMARY KEY AUTOINCREMENT';
+    $FK  = $my ? 'BIGINT NOT NULL' : 'INTEGER NOT NULL';
+    $TS  = $my ? 'BIGINT' : 'INTEGER';
+    $S   = $my ? 'VARCHAR(190)' : 'TEXT';
+    $eng = $my ? ' ENGINE=InnoDB DEFAULT CHARSET=utf8mb4' : '';
+    return "CREATE TABLE IF NOT EXISTS media(
+            id $ID, attempt_id $FK, kind $S NOT NULL, file $S NOT NULL, bytes INTEGER NOT NULL DEFAULT 0,
+            created_at $TS NOT NULL,
+            FOREIGN KEY(attempt_id) REFERENCES attempts(id) ON DELETE CASCADE)$eng";
+}
+
+/** Upgrade a database created by an older version (schema 1 -> 2). Safe to run more than once. */
+function migrate_schema(PDO $pdo, int $from): void
+{
+    if ($from < 2) {
+        $cols = [
+            'require_seb INTEGER NOT NULL DEFAULT 0', 'seb_keys TEXT',
+            'proctor_cam INTEGER NOT NULL DEFAULT 0', 'proctor_mic INTEGER NOT NULL DEFAULT 0',
+            'proctor_screen INTEGER NOT NULL DEFAULT 0', 'single_screen INTEGER NOT NULL DEFAULT 0',
+            'snap_interval INTEGER NOT NULL DEFAULT 20',
+            "browsers VARCHAR(190) NOT NULL DEFAULT 'any'", 'open_link INTEGER NOT NULL DEFAULT 0', 'open_token VARCHAR(190)',
+        ];
+        foreach ($cols as $c) {
+            try {
+                $pdo->exec("ALTER TABLE exams ADD COLUMN $c");
+            } catch (PDOException $e) {
+                // column already there
+            }
+        }
+        $pdo->exec(media_table_sql(db_driver()));
+        try {
+            $pdo->exec('CREATE INDEX idx_media_att ON media(attempt_id, kind, id)');
+        } catch (PDOException $e) {
+            // already exists
+        }
+        $pdo->exec("UPDATE meta SET v = '2' WHERE k = 'schema'");
+    }
 }
 
 function ensure_schema(PDO $pdo): void
@@ -191,6 +241,9 @@ function ensure_schema(PDO $pdo): void
     try {
         $v = $pdo->query("SELECT v FROM meta WHERE k = 'schema'")->fetchColumn();
         if ($v !== false) {
+            if ((int) $v < 2) {
+                migrate_schema($pdo, (int) $v);
+            }
             return;
         }
     } catch (PDOException $e) {
@@ -207,6 +260,7 @@ function ensure_schema(PDO $pdo): void
         'idx_a_status' => 'attempts(status, deadline)',
         'idx_v_att'    => 'violations(attempt_id)',
         'idx_lf_ip'    => 'login_failures(ip, created_at)',
+        'idx_media_att' => 'media(attempt_id, kind, id)',
     ];
     foreach ($indexes as $name => $def) {
         try {
@@ -215,7 +269,7 @@ function ensure_schema(PDO $pdo): void
             // already exists
         }
     }
-    $pdo->prepare("INSERT INTO meta(k, v) VALUES('schema', '1')")->execute();
+    $pdo->prepare("INSERT INTO meta(k, v) VALUES('schema', '2')")->execute();
 
     if (cfg('seed_demo')) {
         require_once __DIR__ . '/exam_lib.php';

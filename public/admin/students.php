@@ -45,6 +45,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     } elseif ($act === 'toggle') {
         q('UPDATE students SET active = 1 - active, current_session = NULL WHERE id = ?', [(int) ($_POST['id'] ?? 0)]);
     } elseif ($act === 'delete') {
+        foreach (q_all('SELECT id FROM attempts WHERE student_id = ?', [(int) ($_POST['id'] ?? 0)]) as $ra) {
+            delete_attempt_media((int) $ra['id']);
+        }
         q('DELETE FROM students WHERE id = ?', [(int) ($_POST['id'] ?? 0)]);
         flash('Candidate and all their attempts deleted.', 'ok');
     }

@@ -15,6 +15,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         foreach (q_all('SELECT image FROM questions WHERE exam_id = ? AND image IS NOT NULL', [$id]) as $im) {
             @unlink(UPLOAD_DIR . '/q/' . basename((string) $im['image']));
         }
+        delete_exam_media($id);
         q('DELETE FROM exams WHERE id = ?', [$id]);
         flash('Exam deleted with all its questions, attempts and results.', 'ok');
     }
@@ -36,7 +37,9 @@ foreach ($exams as $x) {
     $win = ($x['available_from'] || $x['available_until'])
         ? e(fmt_dt($x['available_from'] !== null ? (int) $x['available_from'] : null)) . '<br>to ' . e(fmt_dt($x['available_until'] !== null ? (int) $x['available_until'] : null))
         : 'Anytime';
-    echo '<tr><td><b>' . e($x['title']) . '</b></td>'
+    $ol = exam_open_link($x);
+    echo '<tr><td><b>' . e($x['title']) . '</b>'
+        . ($ol ? '<div class="small"><input type="text" readonly class="linkbox" value="' . e($ol) . '"> <button type="button" class="btn small copy-btn">Copy open link</button></div>' : '') . '</td>'
         . '<td><span class="badge ' . ((int) $x['published'] ? 'ok' : '') . '">' . ((int) $x['published'] ? 'Published' : 'Draft') . '</span></td>'
         . '<td class="small">' . $win . '</td><td>' . (int) $x['duration_min'] . ' min</td>'
         . '<td>' . (int) $x['nq'] . '</td><td>' . (int) $x['ncand'] . '</td><td>' . (int) $x['natt'] . '</td><td class="acts">'

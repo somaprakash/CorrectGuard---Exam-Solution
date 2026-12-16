@@ -76,6 +76,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         q('UPDATE attempts SET violations = 0 WHERE id = ?', [$id]);
         flash('Warning counter reset to 0 (the log is kept).', 'ok');
     } elseif ($act === 'delete_attempt') {
+        delete_attempt_media($id);
         q('DELETE FROM attempts WHERE id = ?', [$id]);
         flash('Attempt deleted. The candidate can take the exam again.', 'ok');
         redirect($resultsUrl);
@@ -93,6 +94,18 @@ $running = $att['status'] === 'in_progress';
 $pm = $exam['pass_marks'] !== null ? (float) $exam['pass_marks'] : null;
 $prev = q_val('SELECT id FROM attempts WHERE exam_id = ? AND id < ? ORDER BY id DESC LIMIT 1', [(int) $exam['id'], $id]);
 $next = q_val('SELECT id FROM attempts WHERE exam_id = ? AND id > ? ORDER BY id LIMIT 1', [(int) $exam['id'], $id]);
+$all = !empty($_GET['all']);
+$lim = $all ? 5000 : 60;
+$cnt = ['cam' => 0, 'screen' => 0, 'audio' => 0];
+foreach (q_all('SELECT kind, COUNT(*) AS n FROM media WHERE attempt_id = ? GROUP BY kind', [$id]) as $mr) {
+    $cnt[$mr['kind']] = (int) $mr['n'];
+}
+$shots = [];
+foreach (array_keys($cnt) as $kind) {
+    // newest N, shown oldest first
+    $shots[$kind] = array_reverse(q_all('SELECT id, created_at FROM media WHERE attempt_id = ? AND kind = ? ORDER BY id DESC LIMIT ' . $lim, [$id, $kind]));
+}
+$proctored = exam_proctored($exam) || array_sum($cnt) > 0;
 $end = $att['submitted_at'] !== null ? (int) $att['submitted_at'] : ($running ? time() : (int) $att['deadline']);
 
 function show_response(array $row): string
@@ -172,6 +185,33 @@ echo '<p class="crumbs"><a href="' . e(admin_url('exams.php')) . '">Exams</a> &r
     </div>
   </div>
 </div>
+
+<?php if ($proctored): ?>
+<div class="panel">
+  <h2>Proctoring recordings</h2>
+  <p class="muted small">Webcam photos: <?= $cnt['cam'] ?> · Screenshots: <?= $cnt['screen'] ?> · Audio clips (30 s each): <?= $cnt['audio'] ?>.
+    <?= (max($cnt) > $lim) ? 'Showing the latest ' . $lim . ' of each. <a href="' . e($self . '&all=1') . '">Show all</a>' : ($all ? '<a href="' . e($self) . '">Show latest only</a>' : '') ?>
+    <?= $running ? ' · <a href="' . e($self) . '">Refresh</a>' : '' ?></p>
+  <?php foreach (['cam' => 'Webcam', 'screen' => 'Screen'] as $kind => $label): if (!(int) $exam['proctor_' . $kind] && !$cnt[$kind]) { continue; } ?>
+    <h3><?= e($label) ?></h3>
+    <div class="shots">
+      <?php foreach ($shots[$kind] as $m): ?>
+        <a href="<?= e(admin_url('media.php?id=' . $m['id'])) ?>" target="_blank" rel="noopener"><img loading="lazy" src="<?= e(admin_url('media.php?id=' . $m['id'])) ?>" alt=""><?= e(date('H:i:s', (int) $m['created_at'])) ?></a>
+      <?php endforeach; ?>
+      <?php if (!$shots[$kind]): ?><span class="muted">Nothing recorded yet.</span><?php endif; ?>
+    </div>
+  <?php endforeach; ?>
+  <?php if ((int) $exam['proctor_mic'] || $cnt['audio']): ?>
+    <h3>Audio</h3>
+    <div class="clips">
+      <?php foreach ($shots['audio'] as $m): ?>
+        <div><span class="small"><?= e(date('H:i:s', (int) $m['created_at'])) ?></span><audio controls preload="none" src="<?= e(admin_url('media.php?id=' . $m['id'])) ?>"></audio></div>
+      <?php endforeach; ?>
+      <?php if (!$shots['audio']): ?><span class="muted">Nothing recorded yet.</span><?php endif; ?>
+    </div>
+  <?php endif; ?>
+</div>
+<?php endif; ?>
 
 <div class="panel">
   <h2>Activity &amp; violation log (<?= count($viol) ?>)</h2>

@@ -10,7 +10,11 @@ const QTYPES = [
 ];
 
 /** Violation types that count towards the warning limit. Everything else is logged only. */
-const COUNTED_VIOLATIONS = ['fullscreen_exit', 'tab_switch', 'window_blur', 'page_unload'];
+const COUNTED_VIOLATIONS = [
+    'fullscreen_exit', 'tab_switch', 'window_blur', 'page_unload',
+    'camera_off', 'mic_off', 'screen_share_stopped', 'multi_screen',
+];
+const MEDIA_KINDS = ['cam' => 'jpg', 'screen' => 'jpg', 'audio' => 'webm'];
 
 /** Optional candidate-detail fields the admin can switch on per exam. */
 const PROFILE_STD = [
@@ -453,8 +457,8 @@ function profile_display_name(?string $json, string $fallback): string
     return trim((string) ($d['Full name'] ?? '')) ?: $fallback;
 }
 
-/** @return string[] list of error messages (empty = saved) */
-function save_profile(array $exam, array $student, array $post): array
+/** Validate the details form. @return array{0: string[], 1: array<string,string>} [errors, data keyed by field label] */
+function profile_validate(array $exam, array $post): array
 {
     $errors = [];
     $data = [];
@@ -477,6 +481,13 @@ function save_profile(array $exam, array $student, array $post): array
         }
         $data[$f['label']] = $v;
     }
+    return [$errors, $data];
+}
+
+/** @return string[] list of error messages (empty = saved) */
+function save_profile(array $exam, array $student, array $post): array
+{
+    [$errors, $data] = profile_validate($exam, $post);
     if ($errors) {
         return $errors;
     }
@@ -646,4 +657,274 @@ function seed_demo(bool $withAdmin): int
     add_candidate_to_exam($eid, 'Demo Candidate One', 'candidate1@example.com');
     add_candidate_to_exam($eid, 'Demo Candidate Two', 'candidate2@example.com');
     return $eid;
+}
+
+/* =====================================================================
+ * Safe Exam Browser (SEB) check
+ * ===================================================================== */
+
+/** The absolute URL of this request exactly as the browser asked for it (SEB hashes this URL together with its key). */
+function current_request_url(): string
+{
+    $https = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
+        || strtolower((string) ($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '')) === 'https';
+    $host = (string) ($_SERVER['HTTP_HOST'] ?? '');
+    return ($https ? 'https://' : 'http://') . $host . (string) ($_SERVER['REQUEST_URI'] ?? '/');
+}
+
+/**
+ * 'off'      this exam does not need SEB
+ * 'ok'       request came from SEB with a key the admin allowed
+ * 'none'     no SEB headers at all (normal browser)
+ * 'mismatch' SEB headers present but they do not match any allowed key
+ */
+function seb_state(array $exam): string
+{
+    if (!(int) ($exam['require_seb'] ?? 0)) {
+        return 'off';
+    }
+    $keys = preg_split('/[\s,;]+/', strtolower(trim((string) ($exam['seb_keys'] ?? ''))), -1, PREG_SPLIT_NO_EMPTY) ?: [];
+    $url = current_request_url();
+    $seen = false;
+    foreach (['HTTP_X_SAFEEXAMBROWSER_REQUESTHASH', 'HTTP_X_SAFEEXAMBROWSER_CONFIGKEYHASH'] as $h) {
+        $got = strtolower(trim((string) ($_SERVER[$h] ?? '')));
+        if ($got === '') {
+            continue;
+        }
+        $seen = true;
+        foreach ($keys as $k) {
+            if (hash_equals(hash('sha256', $url . $k), $got)) {
+                return 'ok';
+            }
+        }
+    }
+    return $seen ? 'mismatch' : 'none';
+}
+
+function seb_config_path(int $examId): string
+{
+    return dirname(__DIR__) . '/data/seb/exam_' . $examId . '.seb';
+}
+
+/* =====================================================================
+ * Proctoring media (webcam / screen snapshots, audio clips)
+ * ===================================================================== */
+
+function media_dir(int $attemptId): string
+{
+    return dirname(__DIR__) . '/data/media/' . $attemptId;
+}
+
+/** True when the exam asks for any kind of camera / microphone / screen capture. */
+function exam_proctored(array $exam): bool
+{
+    return (int) ($exam['proctor_cam'] ?? 0) || (int) ($exam['proctor_mic'] ?? 0) || (int) ($exam['proctor_screen'] ?? 0);
+}
+
+/** Does $bytes look like the kind of file we expect? (first bytes only) */
+function media_magic_ok(string $kind, string $head): bool
+{
+    if ($kind === 'audio') {
+        return str_starts_with($head, "\x1A\x45\xDF\xA3");   // WebM / Matroska
+    }
+    return str_starts_with($head, "\xFF\xD8\xFF");           // JPEG
+}
+
+/** Store an uploaded capture. Returns the media row id or null when it is rejected. */
+function save_media(int $attemptId, string $kind, string $tmpFile): ?int
+{
+    if (!isset(MEDIA_KINDS[$kind]) || !is_uploaded_file($tmpFile)) {
+        return null;
+    }
+    $size = (int) filesize($tmpFile);
+    if ($size < 200 || $size > 3 * 1024 * 1024) {
+        return null;
+    }
+    $fh = fopen($tmpFile, 'rb');
+    $head = $fh ? (string) fread($fh, 4) : '';
+    if ($fh) {
+        fclose($fh);
+    }
+    if (!media_magic_ok($kind, $head)) {
+        return null;
+    }
+    $dir = media_dir($attemptId);
+    if (!is_dir($dir) && !@mkdir($dir, 0750, true) && !is_dir($dir)) {
+        return null;
+    }
+    $name = $kind . '_' . time() . '_' . bin2hex(random_bytes(4)) . '.' . MEDIA_KINDS[$kind];
+    if (!move_uploaded_file($tmpFile, $dir . '/' . $name)) {
+        return null;
+    }
+    q('INSERT INTO media(attempt_id, kind, file, bytes, created_at) VALUES(?,?,?,?,?)', [$attemptId, $kind, $name, $size, time()]);
+    return (int) db()->lastInsertId();
+}
+
+/** Remove the capture files of an attempt (the DB rows go with the attempt). */
+function delete_attempt_media(int $attemptId): void
+{
+    $dir = media_dir($attemptId);
+    if (!is_dir($dir)) {
+        return;
+    }
+    foreach (glob($dir . '/*') ?: [] as $f) {
+        @unlink($f);
+    }
+    @rmdir($dir);
+}
+
+function delete_exam_media(int $examId): void
+{
+    foreach (q_all('SELECT id FROM attempts WHERE exam_id = ?', [$examId]) as $a) {
+        delete_attempt_media((int) $a['id']);
+    }
+    @unlink(seb_config_path($examId));
+}
+
+/* =====================================================================
+ * Browser rule, gate page and the single open link
+ * ===================================================================== */
+
+/** 'Chrome' | 'Edge' | 'Firefox' | 'Safari' | 'Opera' | 'Mobile browser' | 'Safe Exam Browser' | 'Other' */
+function browser_name(?string $ua = null): string
+{
+    $ua = $ua ?? (string) ($_SERVER['HTTP_USER_AGENT'] ?? '');
+    if (preg_match('/\bSEB\/\d/', $ua)) {
+        return 'Safe Exam Browser';
+    }
+    if (preg_match('/Mobile|Android|iPhone|iPad|iPod/i', $ua)) {
+        return 'Mobile browser';
+    }
+    if (preg_match('/OPR\/|Opera/i', $ua)) {
+        return 'Opera';
+    }
+    if (preg_match('/Edg\//', $ua)) {
+        return 'Edge';
+    }
+    if (preg_match('/Firefox\//', $ua)) {
+        return 'Firefox';
+    }
+    if (preg_match('/Vivaldi|YaBrowser|SamsungBrowser|UCBrowser/i', $ua)) {
+        return 'Other';
+    }
+    if (preg_match('/Chrome\//', $ua)) {
+        return 'Chrome';
+    }
+    if (preg_match('/Safari\//', $ua)) {
+        return 'Safari';
+    }
+    return 'Other';
+}
+
+/** Does this exam accept the browser that is making the request? (based on the User-Agent, which a determined user can fake) */
+function browser_ok(array $exam): bool
+{
+    if (($exam['browsers'] ?? 'any') !== 'chrome_edge') {
+        return true;
+    }
+    return in_array(browser_name(), ['Chrome', 'Edge'], true) || (int) ($exam['require_seb'] ?? 0) && seb_state($exam) === 'ok';
+}
+
+function exam_open_link(array $exam): ?string
+{
+    return ((int) ($exam['open_link'] ?? 0) && (string) ($exam['open_token'] ?? '') !== '')
+        ? full_url('open.php?e=' . $exam['open_token']) : null;
+}
+
+/**
+ * Stops the page with an explanation when the candidate uses a browser the exam does not accept or is not inside
+ * Safe Exam Browser. $copyLink is the address the candidate should paste into the right browser.
+ */
+function exam_gate(array $exam, string $copyLink, string $backUrl = ''): void
+{
+    $problem = null;
+    if (!browser_ok($exam)) {
+        $problem = 'browser';
+    } else {
+        $seb = seb_state($exam);
+        if ($seb !== 'ok' && $seb !== 'off') {
+            $problem = 'seb:' . $seb;
+        }
+    }
+    if ($problem === null) {
+        return;
+    }
+    http_response_code(403);
+    page_header('Use the right browser', 'exam-body');
+    echo '<div class="wrap narrow"><div class="card"><h1>' . e($exam['title']) . '</h1>';
+    if ($problem === 'browser') {
+        echo '<div class="flash flash-error"><b>Please open this exam in Google Chrome or Microsoft Edge on a desktop or laptop.</b><br>'
+            . 'You are using: ' . e(browser_name()) . '.</div>'
+            . '<ol class="gi"><li>Copy this exam link:<div><input type="text" readonly class="linkbox wide" value="' . e($copyLink) . '"> '
+            . '<button type="button" class="btn small copy-btn">Copy</button></div></li>'
+            . '<li>Open <a href="https://www.google.com/chrome/" target="_blank" rel="noopener">Google Chrome</a> or '
+            . '<a href="https://www.microsoft.com/edge" target="_blank" rel="noopener">Microsoft Edge</a> (install it first if needed), paste the link in the address bar and press Enter.</li>'
+            . '<li>Phones and tablets are not supported for this exam.</li></ol>';
+    } else {
+        $hasCfg = is_file(seb_config_path((int) $exam['id']));
+        echo '<div class="flash flash-error"><b>This exam must be taken in Safe Exam Browser.</b>'
+            . ($problem === 'seb:mismatch' ? '<br>Safe Exam Browser was detected, but it is not using the configuration for this exam. Use the exam file below.' : '')
+            . '</div><ol class="gi"><li>Install <a href="https://safeexambrowser.org/download_en.html" target="_blank" rel="noopener">Safe Exam Browser</a> (free, Windows / macOS) and close all other programs.</li>'
+            . ($hasCfg
+                ? '<li>Download the exam file and open it. Safe Exam Browser starts and opens this exam in locked mode: <a class="btn primary" href="' . e(url('seb.php?id=' . (int) $exam['id'])) . '">Download exam file (.seb)</a></li>'
+                : '<li>Ask your exam organiser for the exam file (.seb) and open it.</li>')
+            . '<li>Fill in your details again inside Safe Exam Browser if asked.</li></ol>';
+    }
+    if ($backUrl !== '') {
+        echo '<p class="small"><a href="' . e($backUrl) . '">&larr; Back</a></p>';
+    }
+    echo '</div></div><script src="' . e(url('assets/admin.js')) . '"></script></body></html>';
+    exit;
+}
+
+/**
+ * Register a candidate who came through the single open link and return the student row.
+ * An email that already registered for this exam may come back only to resume a running attempt (email + mobile must match).
+ * @return array{0: ?array, 1: string[]} [student, errors]
+ */
+function register_open_candidate(array $exam, array $post): array
+{
+    [$errors, $data] = profile_validate($exam, $post);
+    if ($errors) {
+        return [null, $errors];
+    }
+    $examId = (int) $exam['id'];
+    $email = strtolower($data['Email address']);
+    $phone = preg_replace('/\D/', '', $data['Mobile number']);
+
+    // light flood guard per IP (generous: exam rooms share one address)
+    if ((int) q_val('SELECT COUNT(*) FROM candidate_profiles WHERE exam_id = ? AND ip = ? AND submitted_at > ?', [$examId, client_ip(), time() - 3600]) >= 300) {
+        return [null, ['Too many registrations from this network. Please try again later.']];
+    }
+
+    $existing = q_one(
+        'SELECT s.* FROM students s JOIN exam_candidates c ON c.student_id = s.id WHERE c.exam_id = ? AND LOWER(s.email) = ?',
+        [$examId, $email]
+    );
+    if ($existing) {
+        $att = get_attempt($examId, (int) $existing['id']);
+        $prof = get_profile($examId, (int) $existing['id']);
+        $samePhone = $prof && preg_replace('/\D/', '', (string) ($prof['data']['Mobile number'] ?? '')) === $phone;
+        if ($att && $att['status'] === 'in_progress' && $samePhone && (int) $existing['active'] === 1) {
+            return [$existing, []];
+        }
+        return [null, ['This email address has already been used for this exam. Each candidate can take the exam only once.']];
+    }
+
+    $roll = '';
+    for ($i = 0; $i < 6; $i++) {
+        $roll = 'O' . $examId . '-' . strtoupper(substr(random_token(4), 0, 6));
+        if (!q_val('SELECT 1 FROM students WHERE roll_no = ?', [$roll])) {
+            break;
+        }
+    }
+    q(
+        'INSERT INTO students(roll_no, name, email, password_hash, active, created_at) VALUES(?,?,?,?,1,?)',
+        [$roll, $data['Full name'], $data['Email address'], password_hash(random_token(12), PASSWORD_DEFAULT), time()]
+    );
+    $sid = (int) db()->lastInsertId();
+    q('INSERT INTO exam_candidates(exam_id, student_id, token, created_at) VALUES(?,?,?,?)', [$examId, $sid, random_token(16), time()]);
+    $student = q_one('SELECT * FROM students WHERE id = ?', [$sid]);
+    $errs = save_profile($exam, $student, $post);
+    return [$errs ? null : $student, $errs];
 }

@@ -25,3 +25,5 @@ data/*.sqlite*
 app/config.local.php
 public/uploads/q/*
 !public/uploads/q/.gitkeep
+data/media/
+data/seb/

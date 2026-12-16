@@ -91,29 +91,105 @@
     const upd = () => { const left = CFG.remaining - (performance.now() - e0) / 1000; $('resumeTimer').textContent = hms(Math.ceil(left)); if (left <= -2 && !active) location.reload(); };
     upd(); setInterval(upd, 500);
   }
-  if (agree) agree.addEventListener('change', () => { btnStart.disabled = !agree.checked; });
+  /* ---- camera / microphone / screen / single-monitor checks (only when the exam asks for them) ---- */
+  const fsRequired = !CFG.seb;          // inside Safe Exam Browser the OS-level kiosk replaces browser full screen
+  const needCheck = !!(CFG.cam || CFG.mic || CFG.screen || CFG.oneScreen);
+  let camStream = null;                 // webcam + microphone
+  let scrStream = null;                 // shared screen
+  const live = (st, kind) => !!st && st.getTracks().some((t) => t.kind === kind && t.readyState === 'live');
+  const camOk = () => (!CFG.cam || live(camStream, 'video')) && (!CFG.mic || live(camStream, 'audio'));
+  const scrOk = () => !CFG.screen || live(scrStream, 'video');
+  const extended = () => !!(window.screen && window.screen.isExtended === true);
+  const oneOk = () => !CFG.oneScreen || !extended();
+  const mediaOk = () => camOk() && scrOk() && oneOk();
+
+  function stopStream(st) { if (st) st.getTracks().forEach((t) => { try { t.stop(); } catch (e) { /* ignore */ } }); }
+  function mediaError(err, what) {
+    const n = err && err.name;
+    if (n === 'NotAllowedError' || n === 'SecurityError') return 'Permission for ' + what + ' was denied. Allow it in the browser (lock icon next to the address) and try again.';
+    if (n === 'NotFoundError' || n === 'OverconstrainedError') return 'No ' + what + ' was found on this device.';
+    if (n === 'NotReadableError') return 'The ' + what + ' is being used by another program. Close it and try again.';
+    return (err && err.message) ? err.message : 'Could not access the ' + what + '.';
+  }
+  function watch(st, mapKind) {
+    st.getTracks().forEach((t) => t.addEventListener('ended', () => onTrackEnded(mapKind(t))));
+  }
+  function acquireCam() {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return Promise.reject(new Error('Camera access is not supported in this browser. Use Chrome or Edge on a desktop or laptop.'));
+    return navigator.mediaDevices.getUserMedia({
+      video: CFG.cam ? { width: { ideal: 640 }, height: { ideal: 480 } } : false,
+      audio: CFG.mic ? { echoCancellation: true, noiseSuppression: true } : false,
+    }).then((st) => { stopStream(camStream); camStream = st; watch(st, (t) => (t.kind === 'video' ? 'camera_off' : 'mic_off')); bindVideos(); return st; });
+  }
+  function acquireScreen() {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) return Promise.reject(new Error('Screen sharing is not supported in this browser. Use Chrome or Edge on a desktop or laptop.'));
+    return navigator.mediaDevices.getDisplayMedia({
+      video: { displaySurface: 'monitor' }, audio: false,
+      selfBrowserSurface: 'exclude', surfaceSwitching: 'exclude', monitorTypeSurfaces: 'include',
+    }).then((st) => {
+      const vt = st.getVideoTracks()[0];
+      const ds = vt && vt.getSettings ? vt.getSettings().displaySurface : undefined;
+      if (ds && ds !== 'monitor') { stopStream(st); throw new Error('Please choose "Entire screen", not a window or a browser tab.'); }
+      stopStream(scrStream); scrStream = st; watch(st, () => 'screen_share_stopped'); bindVideos();
+      return st;
+    });
+  }
+  /** Re-acquire whatever is missing. Starts the screen picker first: it needs the user's click. */
+  function fixMedia() {
+    const ps = [];
+    if (!scrOk()) ps.push(acquireScreen());
+    if (!camOk()) ps.push(acquireCam());
+    return Promise.all(ps);
+  }
+
+  function ready() { return (CFG.mode === 'resume' || !agree || agree.checked) && mediaOk(); }
+  function refreshStart() { if (!active && !submitting && !finished) btnStart.disabled = !ready(); }
+  function updateChecks() {
+    const set = (id, ok, yes, no) => { const n = $(id); if (n) { n.textContent = ok ? yes : no; n.className = ok ? 'ok-t' : 'bad-t'; } };
+    set('chkCamState', camOk(), 'Working \u2713', 'Not allowed yet');
+    set('chkScrState', scrOk(), 'Entire screen is shared \u2713', 'Not shared yet');
+    if (CFG.oneScreen) {
+      const known = window.screen && typeof window.screen.isExtended === 'boolean';
+      set('chkOneState', oneOk(), known ? 'One screen detected \u2713' : 'Cannot be checked in this browser', 'More than one screen is connected. Disconnect the extra monitor.');
+    }
+    const pv = $('camPrev');
+    if (pv && CFG.cam && camStream && pv.srcObject !== camStream) { pv.srcObject = camStream; pv.hidden = false; pv.play().catch(() => {}); }
+    refreshStart();
+  }
+  if (needCheck) {
+    const bc = $('btnCam');
+    if (bc) bc.addEventListener('click', () => { introMsg(''); acquireCam().then(updateChecks, (e) => { introMsg(mediaError(e, CFG.cam ? 'camera / microphone' : 'microphone')); updateChecks(); }); });
+    const bs = $('btnScr');
+    if (bs) bs.addEventListener('click', () => { introMsg(''); acquireScreen().then(updateChecks, (e) => { introMsg(mediaError(e, 'screen sharing')); updateChecks(); }); });
+    const poll = setInterval(() => { if (active || finished) { clearInterval(poll); return; } updateChecks(); }, 1000);
+    updateChecks();
+  }
+
+  if (agree) agree.addEventListener('change', refreshStart);
 
   btnStart.addEventListener('click', () => {
     if (btnStart.disabled) return;
+    if (!mediaOk()) { updateChecks(); introMsg('Finish the system check first.'); return; }
     introMsg('');
     btnStart.disabled = true;
     // Full screen must be requested directly inside the click handler.
-    reqFs().then(() => {
+    const fsP = fsRequired ? reqFs() : reqFs().catch(() => {});
+    fsP.then(() => {
       lockKeys();
       return api('begin').then(handleBegin);
     }, () => {
       introMsg('Full-screen mode is required for this exam. Please allow full screen (use Chrome, Edge or Firefox on a desktop/laptop) and try again.');
-      btnStart.disabled = (agree && !agree.checked);
+      refreshStart();
     }).catch(() => {
       exitFs();
       introMsg('Could not reach the server. Check your internet connection and try again.');
-      btnStart.disabled = false;
+      refreshStart();
     });
   });
 
   function handleBegin(j) {
     if (j.error === 'auth') { fatal(j.message); return; }
-    if (!j.ok) { exitFs(); introMsg(j.message || 'Could not start the exam.'); btnStart.disabled = false; return; }
+    if (!j.ok) { exitFs(); introMsg(j.message || 'Could not start the exam.'); refreshStart(); return; }
     if (j.finished) { handleFinished(j); return; }
     initExam(j);
   }
@@ -151,7 +227,8 @@
     every(ping, 12000);
     flush();
 
-    if (!fsEl()) openEpisode('fullscreen_exit');
+    startProctor();
+    if (fsRequired && !fsEl()) openEpisode('fullscreen_exit');
   }
 
   /* ------------------------------------------------------------------ answers & autosave */
@@ -448,6 +525,10 @@
     fullscreen_exit: 'You exited full-screen mode.',
     tab_switch: 'You switched to another tab or window.',
     window_blur: 'The exam window lost focus.',
+    camera_off: 'Your camera stopped or was disconnected.',
+    mic_off: 'Your microphone stopped or was disconnected.',
+    screen_share_stopped: 'Screen sharing was stopped.',
+    multi_screen: 'A second screen was detected.',
   };
   function violationText() {
     const base = EPI[episode.type] || 'A violation was detected.';
@@ -461,17 +542,31 @@
   function openEpisode(type) {
     if (!active || submitting || finished || episode) return;
     episode = { type: type, lastCount: Date.now() };
-    showOverlay('Warning: exam rules violated', 'Recording...', 'Return to exam (full screen)', onReturn);
+    showOverlay('Warning: exam rules violated', 'Recording...', fsRequired ? 'Return to exam (full screen)' : 'Return to exam', onReturn);
     reportViolation(type, '');
   }
   function onReturn() {
-    reqFs().then(() => { lockKeys(); window.focus(); setTimeout(checkResolved, 150); }, () => {
+    if (!camOk() || !scrOk()) {
+      // Camera / screen sharing must be switched on again. The browser needs this click for it.
+      $('ovMsg').textContent = violationText() + ' Restoring camera / screen sharing...';
+      fixMedia().then(() => {
+        if (fsRequired && !fsEl()) $('ovMsg').textContent = violationText() + ' Click the button again to return to full screen.';
+        setTimeout(checkResolved, 150);
+      }, (e) => { $('ovMsg').textContent = violationText() + ' ' + mediaError(e, 'camera / screen sharing'); });
+      return;
+    }
+    if (extended()) { $('ovMsg').textContent = violationText() + ' Disconnect the extra monitor, then click again.'; return; }
+    (fsRequired ? reqFs() : Promise.resolve()).then(() => { lockKeys(); window.focus(); setTimeout(checkResolved, 150); }, () => {
       $('ovMsg').textContent = violationText() + ' Full screen could not be entered: press F11 or allow full screen and click again.';
     });
   }
   function checkResolved() {
     if (!episode || submitting) return;
-    if (!document.hidden && fsEl() && document.hasFocus()) { episode = null; hideOverlay(); }
+    if (!document.hidden && (fsEl() || !fsRequired) && document.hasFocus() && mediaOk()) { episode = null; hideOverlay(); }
+  }
+  function onTrackEnded(type) {
+    if (!active || finished || submitting) return;
+    if (episode) reportViolation(type, 'device stopped while a warning was open'); else openEpisode(type);
   }
   function reportViolation(type, detail) {
     const body = { type: type, detail: detail || '', cid: uid() };
@@ -510,7 +605,7 @@
     window.addEventListener('focus', () => setTimeout(checkResolved, 100));
     ['fullscreenchange', 'webkitfullscreenchange'].forEach((ev) => document.addEventListener(ev, () => {
       if (!active) return;
-      if (!fsEl()) openEpisode('fullscreen_exit'); else setTimeout(checkResolved, 100);
+      if (!fsEl() && fsRequired) openEpisode('fullscreen_exit'); else setTimeout(checkResolved, 100);
     }));
 
     // Back button trap
@@ -579,8 +674,113 @@
     }, true);
   }
 
+  /* ------------------------------------------------------------------ proctoring capture */
+  let vCam = null, vScr = null, recorder = null, darkRun = 0;
+  const work = document.createElement('canvas');
+  const tiny = document.createElement('canvas');
+  function mkVideo(st) {
+    const v = document.createElement('video');
+    v.muted = true; v.playsInline = true; v.autoplay = true; v.srcObject = st;
+    v.style.cssText = 'position:fixed;left:-9999px;top:0;width:2px;height:2px;opacity:0;pointer-events:none';
+    document.body.appendChild(v);
+    v.play().catch(() => {});
+    return v;
+  }
+  function bindVideos() {
+    if (!active) return;     // before the exam starts nothing is captured
+    if (CFG.cam && camStream) { if (vCam) vCam.remove(); vCam = mkVideo(camStream); }
+    if (CFG.screen && scrStream) { if (vScr) vScr.remove(); vScr = mkVideo(scrStream); }
+  }
+  function frame(video, maxW, quality, probe) {
+    return new Promise((resolve) => {
+      if (!video || video.readyState < 2 || !video.videoWidth) { resolve(null); return; }
+      const w = Math.min(maxW, video.videoWidth);
+      const h = Math.max(1, Math.round(video.videoHeight * w / video.videoWidth));
+      work.width = w; work.height = h;
+      const c = work.getContext('2d');
+      c.drawImage(video, 0, 0, w, h);
+      let dark = false;
+      if (probe) {
+        try {
+          tiny.width = 16; tiny.height = 12;
+          const t = tiny.getContext('2d');
+          t.drawImage(work, 0, 0, 16, 12);
+          const d = t.getImageData(0, 0, 16, 12).data;
+          let sum = 0;
+          for (let i = 0; i < d.length; i += 4) sum += d[i] * 0.3 + d[i + 1] * 0.59 + d[i + 2] * 0.11;
+          dark = sum / (d.length / 4) < 12;
+        } catch (e) { /* ignore */ }
+      }
+      work.toBlob((b) => resolve(b ? { blob: b, dark: dark } : null), 'image/jpeg', quality);
+    });
+  }
+  function upload(kind, blob) {
+    const fd = new FormData();
+    fd.append('exam_id', String(CFG.examId));
+    fd.append('kind', kind);
+    fd.append('file', blob, kind === 'audio' ? 'clip.webm' : 'shot.jpg');
+    return fetch(CFG.api + '?action=media', { method: 'POST', credentials: 'same-origin', cache: 'no-store', headers: { 'X-CSRF-Token': CFG.csrf }, body: fd })
+      .then((r) => r.json())
+      .then((j) => { if (j && j.finished) handleFinished(j); else if (j && j.error === 'auth') fatal(j.message); })
+      .catch(() => {});
+  }
+  function snapTick() {
+    if (!active || finished || submitting) return;
+    const jobs = [];
+    if (CFG.cam && vCam && camOk()) {
+      jobs.push(() => frame(vCam, 480, 0.6, true).then((f) => {
+        if (!f) return;
+        darkRun = f.dark ? darkRun + 1 : 0;
+        if (darkRun === 3 || (darkRun > 3 && darkRun % 6 === 0)) info('camera_covered', 'Camera image has been almost black for ' + (darkRun * CFG.snapEvery) + ' s');
+        return upload('cam', f.blob);
+      }));
+    }
+    if (CFG.screen && vScr && scrOk()) jobs.push(() => frame(vScr, 960, 0.5, false).then((f) => (f ? upload('screen', f.blob) : null)));
+    jobs.reduce((p, j) => p.then(j), Promise.resolve());
+  }
+  function audioLoop() {
+    const mime = ['audio/webm;codecs=opus', 'audio/webm'].filter((m) => window.MediaRecorder && MediaRecorder.isTypeSupported(m))[0];
+    if (!CFG.mic || !mime) return;
+    (function seg() {
+      if (!active || finished) return;
+      const tr = camStream ? camStream.getAudioTracks().filter((t) => t.readyState === 'live') : [];
+      if (!tr.length) { setTimeout(seg, 3000); return; }
+      let rec;
+      try { rec = new MediaRecorder(new MediaStream(tr), { mimeType: mime, audioBitsPerSecond: 24000 }); } catch (e) { return; }
+      const chunks = [];
+      rec.ondataavailable = (ev) => { if (ev.data && ev.data.size) chunks.push(ev.data); };
+      rec.onstop = () => { if (chunks.length && active && !finished) upload('audio', new Blob(chunks, { type: 'audio/webm' })); seg(); };
+      rec.start();
+      recorder = rec;
+      setTimeout(() => { try { if (rec.state !== 'inactive') rec.stop(); } catch (e) { /* ignore */ } }, 30000);
+    })();
+  }
+  function startProctor() {
+    if (!(CFG.cam || CFG.mic || CFG.screen || CFG.oneScreen)) return;
+    bindVideos();
+    if (CFG.cam || CFG.mic || CFG.screen) {
+      const tag = el('div', 'x-rec', '\u25CF Proctoring on');
+      const right = document.querySelector('.x-right');
+      if (right) right.insertBefore(tag, right.firstChild);
+      setTimeout(snapTick, 2500);
+      every(snapTick, CFG.snapEvery * 1000);
+      audioLoop();
+    }
+    if (CFG.oneScreen) {
+      every(() => { if (active && !episode && extended()) openEpisode('multi_screen'); }, 3000);
+      try { window.screen.addEventListener('change', () => { if (active && !episode && extended()) openEpisode('multi_screen'); }); } catch (e) { /* ignore */ }
+    }
+  }
+  function stopMedia() {
+    try { if (recorder && recorder.state !== 'inactive') recorder.stop(); } catch (e) { /* ignore */ }
+    stopStream(camStream); stopStream(scrStream);
+    camStream = scrStream = null;
+    [vCam, vScr].forEach((v) => { if (v) v.remove(); });
+    vCam = vScr = null;
+  }
+
   /* ------------------------------------------------------------------ finish */
-  function stopAll() { timers.forEach(clearInterval); timers = []; clearTimeout(flushTimer); }
+  function stopAll() { timers.forEach(clearInterval); timers = []; clearTimeout(flushTimer); stopMedia(); }
 
   function handleFinished(j) {
     if (finished) return;

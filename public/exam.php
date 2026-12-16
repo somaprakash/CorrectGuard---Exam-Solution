@@ -33,6 +33,12 @@ if (!$attempt && $avail === 'closed') {
     redirect($dash);
 }
 
+/* ---------- right browser / Safe Exam Browser? ---------- */
+
+$sebState = seb_state($exam);
+$myToken = q_val('SELECT token FROM exam_candidates WHERE exam_id = ? AND student_id = ?', [$examId, $sid]);
+exam_gate($exam, exam_open_link($exam) ?: ($myToken ? invite_link((string) $myToken) : current_request_url()), $dash);
+
 /* ---------- small renderers ---------- */
 
 function exam_page_start(string $title): void
@@ -137,7 +143,14 @@ $cfg = [
     'remaining'  => $resume ? attempt_remaining($attempt) : 0,
     'maxViol'    => (int) $exam['max_violations'],
     'title'      => $exam['title'],
+    'seb'        => $sebState === 'ok',
+    'cam'        => (int) $exam['proctor_cam'] === 1,
+    'mic'        => (int) $exam['proctor_mic'] === 1,
+    'screen'     => (int) $exam['proctor_screen'] === 1,
+    'oneScreen'  => (int) $exam['single_screen'] === 1,
+    'snapEvery'  => max(10, min(120, (int) $exam['snap_interval'])),
 ];
+$needChecks = $cfg['cam'] || $cfg['mic'] || $cfg['screen'] || $cfg['oneScreen'];
 
 exam_page_start($exam['title']);
 ?>
@@ -182,7 +195,36 @@ exam_page_start($exam['title']);
           <li>Your answers are <b>saved automatically</b>. You can move between questions freely using the question palette.</li>
           <li>Copy, paste, right-click and developer shortcuts are disabled.</li>
           <li>Use a desktop browser (Chrome, Edge or Firefox) with a stable internet connection.</li>
+          <?php if ($needChecks): ?>
+            <li><b>Proctoring:</b> during the exam
+              <?= e(implode(', ', array_filter([$cfg['cam'] ? 'your webcam' : '', $cfg['mic'] ? 'your microphone' : '', $cfg['screen'] ? 'your screen' : '']))) ?>
+              <?= ($cfg['cam'] || $cfg['mic'] || $cfg['screen']) ? 'will be recorded' : '' ?> and can be reviewed by the examiner.
+              Do not cover the camera, mute or unplug devices, or stop sharing: each of these counts as a warning.
+              <?= $cfg['oneScreen'] ? 'Only one monitor may be connected.' : '' ?> Sit alone, in a well-lit place, facing the camera.</li>
+          <?php endif; ?>
         </ol>
+      <?php endif; ?>
+
+      <?php if ($needChecks): ?>
+        <h3>System check</h3>
+        <p class="muted small">Complete every step below. They are repeated if you reload the page. Recording runs only while the exam is in progress.</p>
+        <table class="kv" id="checks">
+          <?php if ($cfg['cam'] || $cfg['mic']): ?>
+          <tr><th><?= $cfg['cam'] && $cfg['mic'] ? 'Camera &amp; microphone' : ($cfg['cam'] ? 'Camera' : 'Microphone') ?></th>
+            <td><span id="chkCamState" class="bad-t">Not allowed yet</span>
+              <button class="btn small" id="btnCam" type="button">Allow access</button>
+              <?php if ($cfg['cam']): ?><br><video id="camPrev" class="camprev" muted autoplay playsinline hidden></video><?php endif; ?></td></tr>
+          <?php endif; ?>
+          <?php if ($cfg['screen']): ?>
+          <tr><th>Screen sharing</th>
+            <td><span id="chkScrState" class="bad-t">Not shared yet</span>
+              <button class="btn small" id="btnScr" type="button">Share entire screen</button>
+              <br><span class="muted small">Choose <b>Entire screen</b> in the browser window that opens. Sharing a single window or tab is not accepted.</span></td></tr>
+          <?php endif; ?>
+          <?php if ($cfg['oneScreen']): ?>
+          <tr><th>Single monitor</th><td><span id="chkOneState" class="muted">Checking...</span></td></tr>
+          <?php endif; ?>
+        </table>
       <?php endif; ?>
 
       <div id="introMsg" class="flash flash-error" hidden></div>
@@ -191,7 +233,7 @@ exam_page_start($exam['title']);
       <?php endif; ?>
       <div class="actions">
         <a class="btn" href="<?= e($dash) ?>" id="btnLeave"<?= $resume ? ' hidden' : '' ?>>Back</a>
-        <button class="btn primary" id="btnStart" <?= $resume ? '' : 'disabled' ?>><?= $resume ? 'Resume exam (full screen)' : 'Start exam' ?></button>
+        <button class="btn primary" id="btnStart" <?= ($resume && !$needChecks) ? '' : 'disabled' ?>><?= $resume ? 'Resume exam (full screen)' : 'Start exam' ?></button>
       </div>
     </div>
   </div>

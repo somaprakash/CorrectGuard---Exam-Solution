@@ -63,6 +63,9 @@ There is **no special port**. The link is just `https://exam.yourdomain.com/...`
    - Tick **Hard stop** so everyone is auto-submitted at the closing time (a late starter gets only the time left).
    - Choose which **candidate details** are required (name, email and mobile are always asked, plus optional fields and your own custom fields).
    - Warnings allowed, shuffle, pass marks, and whether candidates see their score.
+   - **Single open link for everyone** (optional): tick it and copy the link from the exam list. Candidates open it, type their name and details, submit, and the exam instructions open. Nothing else to set up. The same email can register only once per exam; the same email + mobile can come back to resume a running exam.
+   - **Browser**: choose "Google Chrome or Microsoft Edge only". Anyone using another browser (or a phone) is told to copy the link into Chrome or Edge.
+   - **Lockdown & proctoring**: see section 3.
    - Tick **Published** when ready.
 2. **Questions → Add question**: choose the type.
 
@@ -76,7 +79,7 @@ There is **no special port**. The link is just `https://exam.yourdomain.com/...`
 
    Each question has a section (candidates see sections as tabs), marks, negative marks and an optional image. You can add as many options as you want and tick the correct ones.
    You can also import many questions from a CSV (sample: `public/samples/sample_questions.csv`).
-3. **Candidates & links**: paste `Name, email` lines. Each candidate gets a **personal link** with **Copy** and **Email** buttons, plus a CSV of all links. They need no password.
+3. **Candidates & links** (skip this if you use the single open link): paste `Name, email` lines. Each candidate gets a **personal link** with **Copy** and **Email** buttons, plus a CSV of all links. They need no password.
    (Candidates with a login ID and password can instead use the common exam link. Create them under **Candidates** in the menu.)
 4. **Live monitor**: who is taking the exam, time left, answered count, warnings, and a live feed of events.
 5. **Results → Review**: for each candidate you see their typed details, the full violation log and the answer sheet.
@@ -85,26 +88,42 @@ There is **no special port**. The link is just `https://exam.yourdomain.com/...`
    - **Export CSV** includes all candidate details.
 
 ### What the candidate experiences
-1. Opens the personal link and fills in the details form.
-2. Reads the instructions and ticks "I understand".
-3. Clicks **Start exam**. The screen goes full screen and the timer starts on the server.
+1. Opens the personal link or the single open link and fills in the details form.
+2. If the exam asks for a specific browser, Safe Exam Browser, camera, microphone or screen sharing, a **system check** on the instructions page asks for each of them. Start stays disabled until all pass.
+3. Reads the instructions and ticks "I understand". Clicks **Start exam**. The screen goes full screen and the timer starts on the server.
 4. Question palette (answered / not answered / marked / not visited), section tabs, Save & Next, Mark for Review, Clear, Previous / Next, and a summary screen before submitting.
 5. Leaving full screen, switching tabs or windows, or refreshing gives a **warning**. The next violation after the allowed number auto-submits. Back, copy/paste, right-click and F5/F12 are blocked and logged.
 6. If the tab is closed or the internet drops, the timer keeps running. Opening the link again resumes with all answers.
 
 ---
 
-## 3. Honest limits: what a website can and cannot lock
+## 3. Lockdown & proctoring
 
-A normal browser page **cannot** physically prevent everything. ExamGuard makes cheating hard and **records** attempts, but:
+Set these per exam under **Exams -> Settings -> Lockdown & proctoring**.
 
-- Browsers always let users leave full screen. We detect it instantly, show a blocking warning, count it and auto-submit after the limit.
-- A candidate can share their personal link. Logging in again on another device logs the first one out and leaves an entry in the log, but link-sharing cannot be fully prevented without identity checks.
+**Safe Exam Browser (SEB) - the real lockdown.** A web page cannot control the computer, so the lock comes from the free Safe Exam Browser app (Windows / macOS). When you tick *Require Safe Exam Browser*, the exam opens only inside SEB and every other browser is refused by the server.
+1. Install the SEB **Config Tool** on your PC.
+2. Make a configuration: Start URL = your site address, enable kiosk mode, disable Alt+Tab / task switching, block virtual machines and screen-sharing / remote-desktop software, restrict the browser to your domain.
+3. Save it as a `.seb` file. Copy its **Config Key** (or the **Browser Exam Key** from the Exam tab).
+4. In the exam settings paste the key and upload the `.seb` file. Candidates download it from the exam page and open it.
 
-For **high-stakes exams**, add a locked-down client on top of this site:
-- Safe Exam Browser (free), or Chrome in kiosk mode on exam PCs.
-- A managed ChromeOS kiosk.
-- A webcam proctoring service. Webcam snapshots are **not** built into this version.
+The server checks the SEB request hash on every page load and on Start, so a normal browser or a SEB with a different configuration cannot see the questions. Inside SEB the full-screen rule is not used because SEB's kiosk mode replaces it.
+
+**Camera, microphone and screen** (tick any of them):
+- Candidates must allow the camera / microphone and share their **entire screen** before Start is enabled.
+- While the exam runs the browser sends a webcam photo and a screenshot every *interval* seconds (10-120) and records the microphone in 30-second clips. Everything is stored in `data/media/`, outside the website, and shown to admins only.
+- Review it on the **Live monitor** (latest webcam and screen picture of everyone taking the exam) and on each candidate's review page (photo grid, screenshot grid, audio players).
+- Camera, microphone or screen sharing switched off during the exam shows a blocking warning and counts as a violation until it is switched on again. A very dark camera picture is logged.
+- *Only one monitor*: a second monitor is blocked at Start and counts as a warning during the exam (detected by Chrome and Edge).
+
+Notes:
+- This is review-based proctoring, not a live video call: a PHP/cPanel host cannot carry real-time video, so the examiner sees pictures every few seconds and plays the audio afterwards.
+- SEB normally does not allow browser screen sharing, so for SEB exams use the camera and microphone options and let SEB handle the screen.
+- Plan storage: about 20 KB per webcam photo, 60 KB per screenshot, 100-200 KB per audio clip. At a 20 s interval one candidate uses roughly 10-15 MB per hour. Deleting an attempt, an exam or a candidate deletes its recordings.
+- Tell candidates beforehand that they are recorded, and keep the recordings only as long as you need them.
+- The Chrome/Edge rule is based on the browser's own identification, which a determined person can fake. Use Safe Exam Browser when that matters.
+
+**Other protections that always apply:** full screen with a blocking warning on exit, tab / window switch detection, refresh and back protection, copy / paste / right-click / dev-tools shortcuts blocked and logged, one login per candidate at a time (a new login logs the old one out and leaves a log entry), and a server-side timer that cannot be reset.
 
 ---
 
@@ -129,9 +148,9 @@ Only `http://localhost` and `https://` allow every browser feature, so use HTTPS
 ```
 app/        PHP code, config (config.local.php = your settings)   <- not web-accessible
 bin/        optional cron script                                   <- not web-accessible
-data/       SQLite file (only if you use SQLite)                   <- not web-accessible
+data/       SQLite file, proctoring media, .seb files              <- not web-accessible
 public/     the website (document root)
-  index.php login.php join.php dashboard.php exam.php api.php check.php
+  index.php login.php join.php open.php dashboard.php exam.php api.php seb.php check.php
   admin/    the admin panel
   assets/   app.css (Arial), exam.js (locked exam screen), admin.js
   uploads/q question images
