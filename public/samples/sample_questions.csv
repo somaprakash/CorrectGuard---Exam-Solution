@@ -1,0 +1,6 @@
+section,type,question,option1,option2,option3,option4,option5,option6,correct,marks,negative,tolerance
+Quantitative Aptitude,single,What is 20% of 150?,20,25,30,35,,,C,2,0.5,
+Quantitative Aptitude,multiple,Select all even numbers.,2,3,4,7,,,"1,3",2,0.5,
+Quantitative Aptitude,numeric,"A car travels 120 km in 2 hours. Speed in km/h?",,,,,,,60,2,0,0
+Verbal,text,Type the plural of "child".,,,,,,,children,1,0,
+Verbal,descriptive,Write 3-4 lines about why exams must be fair.,,,,,,,,5,0,

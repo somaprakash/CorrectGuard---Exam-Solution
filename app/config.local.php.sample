@@ -1,0 +1,25 @@
+<?php
+/*
+ * Copy this file to  app/config.local.php  and fill in your values.
+ * Only list what you want to change; everything else comes from config.php.
+ */
+return [
+    'app_name' => 'My Institute Exams',
+    'timezone' => 'Asia/Kolkata',
+
+    // ---- cPanel: create the database + user under "MySQL Databases", add the user to the
+    //      database with ALL PRIVILEGES, then fill in the exact names cPanel shows (they carry a prefix).
+    'db' => [
+        'driver'  => 'mysql',
+        'host'    => 'localhost',
+        'name'    => 'cpaneluser_examdb',
+        'user'    => 'cpaneluser_examuser',
+        'pass'    => 'STRONG-PASSWORD-HERE',
+    ],
+
+    // Optional: require this key on the first-run admin setup page (stops strangers claiming the admin account).
+    'setup_key' => 'type-a-random-word-here',
+
+    // Turn on only while deploying, to use /check.php, then remove or set false.
+    'enable_check' => false,
+];

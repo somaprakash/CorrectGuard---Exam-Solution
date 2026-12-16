@@ -19,3 +19,9 @@
 /fuel/app/logs/*/*/*
 /fuel/app/cache/*/*
 /fuel/app/config/crypt.php
+
+# --- ExamGuard (this project) ---
+data/*.sqlite*
+app/config.local.php
+public/uploads/q/*
+!public/uploads/q/.gitkeep
