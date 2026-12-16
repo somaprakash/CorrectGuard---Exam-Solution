@@ -24,7 +24,7 @@ unset($row['exam_id']);
 require __DIR__ . '/../app/exam_lib.php';
 $jx = get_exam($examId);
 if ($jx) {
-    exam_gate($jx, current_request_url());      // wrong browser: show how to open this link in Chrome / Edge / Safe Exam Browser
+    exam_gate($jx, current_request_url(), '', false);      // wrong browser: show how to open this link in Chrome / Edge / Safe Exam Browser
 }
 student_login($row);
 redirect(url('exam.php?id=' . $examId));

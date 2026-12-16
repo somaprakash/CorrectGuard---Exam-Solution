@@ -4,6 +4,13 @@ declare(strict_types=1);
 require __DIR__ . '/../app/bootstrap.php';
 require __DIR__ . '/../app/exam_lib.php';
 
+if ($_SERVER['REQUEST_METHOD'] === 'GET' && ($_GET['action'] ?? '') === 'begin' && seb_learn_active() && seb_learn_record()) {
+    seb_learn_stop();
+    header('Content-Type: text/html; charset=utf-8');
+    exit('<!doctype html><html><head><meta charset="utf-8"><title>Safe Exam Browser setup</title></head><body style="font-family:Arial,sans-serif;padding:40px">'
+        . '<h2>Safe Exam Browser verified</h2><p>This Safe Exam Browser configuration is now accepted for the exam. You can close Safe Exam Browser and go back to the admin panel.</p></body></html>');
+}
+
 header('Content-Type: application/json; charset=utf-8');
 
 function out(array $d, int $code = 200): never

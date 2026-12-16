@@ -3,6 +3,10 @@ declare(strict_types=1);
 require __DIR__ . '/../app/bootstrap.php';
 require __DIR__ . '/../app/exam_lib.php';
 
+$preId = (int) ($_GET['id'] ?? 0);
+if ($preId && seb_learn_active($preId) && seb_learn_record()) {
+    seb_learn_page(full_url('api.php?action=begin'), 'Step 2 of 3 recorded. Continuing...');
+}
 $student = require_student();
 $sid = (int) $student['id'];
 $examId = (int) ($_GET['id'] ?? 0);

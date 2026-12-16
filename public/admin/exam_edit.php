@@ -51,8 +51,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if ($f['available_from'] !== null && $f['available_until'] !== null && $f['available_until'] <= $f['available_from']) {
         $errors[] = 'The closing time must be after the opening time.';
     }
-    if ($f['require_seb'] && !preg_match('/[0-9a-f]{64}/i', $f['seb_keys'])) {
-        $errors[] = 'Safe Exam Browser is required, so paste at least one Config Key or Browser Exam Key (64 hexadecimal characters).';
+    if ($f['seb_keys'] !== '' && !preg_match('/[0-9a-f]{64}/i', $f['seb_keys'])) {
+        $errors[] = 'A Safe Exam Browser key must be 64 hexadecimal characters.';
     }
     $sebUp = $_FILES['seb_file'] ?? null;
     if ($sebUp && (int) $sebUp['error'] === UPLOAD_ERR_OK) {
@@ -168,12 +168,18 @@ if ($hasAttempts) {
   <p class="muted small">A web page alone cannot block Alt+Tab, Ctrl+W/T, virtual machines or remote-desktop tools. For that, require <b>Safe Exam Browser</b> (free app, Windows / macOS): the exam then opens only inside it. The camera, microphone and screen options let you review the candidate afterwards.</p>
   <label class="check"><input type="checkbox" name="require_seb" value="1" <?= (int) $v['require_seb'] ? 'checked' : '' ?>>
     <b>Require Safe Exam Browser.</b> Normal browsers are refused.</label>
+  <?php if ($exam): ?>
+    <p><a class="btn" href="<?= e(admin_url('seb_setup.php?exam_id=' . (int) $exam['id'])) ?>">Set up Safe Exam Browser (creates the exam file for you)</a>
+      <span class="muted small">Status: <?= $hasSebFile && (count(seb_learned($exam)) >= 3 || trim((string) $v['seb_keys']) !== '') ? '<b class="ok-t">ready</b>' : '<b class="bad-t">not set up yet</b>' ?></span></p>
+  <?php else: ?><p class="muted small">Save the exam first, then a button to create the Safe Exam Browser file appears here.</p><?php endif; ?>
+  <details><summary class="small">Advanced: use my own file and key (made in the SEB Config Tool)</summary>
   <label>Allowed Safe Exam Browser key(s), one per line
     <textarea name="seb_keys" rows="2" placeholder="64-character Config Key or Browser Exam Key"><?= e($v['seb_keys']) ?></textarea>
-    <small>In the SEB Config Tool, open your exam configuration and copy its <b>Config Key</b> (File &rarr; Config Key) or the <b>Browser Exam Key</b> from the Exam tab. Candidates whose SEB does not match are refused.</small></label>
+    <small>From the SEB Config Tool: the <b>Config Key</b> or the <b>Browser Exam Key</b>. Candidates whose SEB does not match are refused.</small></label>
   <label>Exam file for candidates (.seb) <input type="file" name="seb_file" accept=".seb">
-    <small>Optional but recommended: the configuration file you made in the Config Tool (set the Start URL to <?= e(full_url('')) ?>, enable kiosk mode, block VMs and screen sharing apps, disable Alt+Tab). Candidates download it from the exam page.
-    <?php if ($hasSebFile): ?><br><b>A file is already uploaded.</b> <label class="check"><input type="checkbox" name="remove_seb_file" value="1"> remove it</label><?php endif; ?></small></label>
+    <small>Replaces the file created by the setup button.
+    <?php if ($hasSebFile): ?><br><b>A file is already stored.</b> <label class="check"><input type="checkbox" name="remove_seb_file" value="1"> remove it</label><?php endif; ?></small></label>
+  </details>
   <div class="checks">
     <label class="check"><input type="checkbox" name="proctor_cam" value="1" <?= (int) $v['proctor_cam'] ? 'checked' : '' ?>> Webcam: candidate must allow the camera; a photo is saved at every interval</label>
     <label class="check"><input type="checkbox" name="proctor_mic" value="1" <?= (int) $v['proctor_mic'] ? 'checked' : '' ?>> Microphone: candidate must allow the microphone; audio is recorded in 30-second clips</label>

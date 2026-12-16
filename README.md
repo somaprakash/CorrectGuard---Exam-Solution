@@ -101,13 +101,18 @@ There is **no special port**. The link is just `https://exam.yourdomain.com/...`
 
 Set these per exam under **Exams -> Settings -> Lockdown & proctoring**.
 
-**Safe Exam Browser (SEB) - the real lockdown.** A web page cannot control the computer, so the lock comes from the free Safe Exam Browser app (Windows / macOS). When you tick *Require Safe Exam Browser*, the exam opens only inside SEB and every other browser is refused by the server.
-1. Install the SEB **Config Tool** on your PC.
-2. Make a configuration: Start URL = your site address, enable kiosk mode, disable Alt+Tab / task switching, block virtual machines and screen-sharing / remote-desktop software, restrict the browser to your domain.
-3. Save it as a `.seb` file. Copy its **Config Key** (or the **Browser Exam Key** from the Exam tab).
-4. In the exam settings paste the key and upload the `.seb` file. Candidates download it from the exam page and open it.
+**Safe Exam Browser (SEB) - the real lockdown.** A web page cannot control the computer, so the lock comes from the free Safe Exam Browser app (Windows / macOS). When an exam requires it, the questions load only inside SEB and every other browser is refused by the server.
 
-The server checks the SEB request hash on every page load and on Start, so a normal browser or a SEB with a different configuration cannot see the questions. Inside SEB the full-screen rule is not used because SEB's kiosk mode replaces it.
+Setup, once per exam (Exams -> Settings -> **Set up Safe Exam Browser**):
+1. **Create exam file.** The admin panel builds the `.seb` file for you: full screen, no Alt+Tab / Ctrl+Esc / Alt+F4 / function keys / right-click / print screen, no virtual machines, no screen sharing, one monitor, no back button. Optional quit password.
+2. **Let the server learn it.** Install SEB on your own PC, open the downloaded file, and press *Start waiting* on the setup page (within 15 minutes). SEB walks through three pages by itself and shows "Safe Exam Browser verified". The server remembers what that SEB sends, so you never handle keys. Only a SEB on the same internet address as the admin is accepted while it waits.
+3. **Candidates** get a *Download exam file (.seb)* button on the exam page. Exams with the single open link start on the details form; other exams ask for the personal link or code.
+
+If you prefer, expert users can still upload their own file and paste a Config Key / Browser Exam Key under *Advanced* in the exam settings.
+
+First-time check: the exam file and the learning step follow the Safe Exam Browser specification but were tested here with simulated SEB requests, not a real SEB install. Run one test exam with your own SEB before a real exam, and keep "Require Safe Exam Browser" off until it passes. Candidates need a SEB version that sends the request-hash header (Windows 3.x / macOS 3.x).
+
+The server checks the SEB request hash on the exam page and on Start. Inside SEB the full-screen rule is not used because SEB's kiosk mode replaces it.
 
 **Camera, microphone and screen** (tick any of them):
 - Candidates must allow the camera / microphone and share their **entire screen** before Start is enabled.
@@ -150,7 +155,7 @@ app/        PHP code, config (config.local.php = your settings)   <- not web-acc
 bin/        optional cron script                                   <- not web-accessible
 data/       SQLite file, proctoring media, .seb files              <- not web-accessible
 public/     the website (document root)
-  index.php login.php join.php open.php dashboard.php exam.php api.php seb.php check.php
+  index.php login.php join.php open.php dashboard.php exam.php api.php seb.php seb_start.php check.php
   admin/    the admin panel
   assets/   app.css (Arial), exam.js (locked exam screen), admin.js
   uploads/q question images

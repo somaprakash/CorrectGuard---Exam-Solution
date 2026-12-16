@@ -137,7 +137,7 @@ function schema_statements(string $drv): array
             proctor_cam INTEGER NOT NULL DEFAULT 0, proctor_mic INTEGER NOT NULL DEFAULT 0,
             proctor_screen INTEGER NOT NULL DEFAULT 0, single_screen INTEGER NOT NULL DEFAULT 0,
             snap_interval INTEGER NOT NULL DEFAULT 20,
-            browsers $S NOT NULL DEFAULT 'any', open_link INTEGER NOT NULL DEFAULT 0, open_token $S,
+            browsers $S NOT NULL DEFAULT 'any', open_link INTEGER NOT NULL DEFAULT 0, open_token $S, seb_learned TEXT,
             created_at $TS NOT NULL)$eng",
 
         "CREATE TABLE IF NOT EXISTS exam_candidates(
@@ -217,7 +217,7 @@ function migrate_schema(PDO $pdo, int $from): void
             'proctor_cam INTEGER NOT NULL DEFAULT 0', 'proctor_mic INTEGER NOT NULL DEFAULT 0',
             'proctor_screen INTEGER NOT NULL DEFAULT 0', 'single_screen INTEGER NOT NULL DEFAULT 0',
             'snap_interval INTEGER NOT NULL DEFAULT 20',
-            "browsers VARCHAR(190) NOT NULL DEFAULT 'any'", 'open_link INTEGER NOT NULL DEFAULT 0', 'open_token VARCHAR(190)',
+            "browsers VARCHAR(190) NOT NULL DEFAULT 'any'", 'open_link INTEGER NOT NULL DEFAULT 0', 'open_token VARCHAR(190)', 'seb_learned TEXT',
         ];
         foreach ($cols as $c) {
             try {

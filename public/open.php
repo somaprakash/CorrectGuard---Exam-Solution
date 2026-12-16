@@ -15,6 +15,9 @@ if (!$exam || !(int) $exam['published']) {
 $examId = (int) $exam['id'];
 $self = url('open.php?e=' . $tok);
 
+if (seb_learn_active($examId) && seb_learn_record()) {
+    seb_learn_page(full_url('exam.php?id=' . $examId), 'Step 1 of 3 recorded. Continuing...');
+}
 exam_gate($exam, current_request_url());
 
 // Already registered in this browser: continue straight to the exam.

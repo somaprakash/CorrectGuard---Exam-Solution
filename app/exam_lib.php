@@ -672,33 +672,156 @@ function current_request_url(): string
     return ($https ? 'https://' : 'http://') . $host . (string) ($_SERVER['REQUEST_URI'] ?? '/');
 }
 
+/** SEB request-hash headers of this request (both kinds), lowercased. */
+function seb_request_hashes(): array
+{
+    $out = [];
+    foreach (['HTTP_X_SAFEEXAMBROWSER_REQUESTHASH', 'HTTP_X_SAFEEXAMBROWSER_CONFIGKEYHASH'] as $h) {
+        $v = strtolower(trim((string) ($_SERVER[$h] ?? '')));
+        if (preg_match('/^[0-9a-f]{64}$/', $v)) {
+            $out[] = $v;
+        }
+    }
+    return $out;
+}
+
+/** Hashes learned from a real SEB for this exam: [url => [hash, ...]]. */
+function seb_learned(array $exam): array
+{
+    $j = json_decode((string) ($exam['seb_learned'] ?? ''), true);
+    return is_array($j) ? $j : [];
+}
+
 /**
  * 'off'      this exam does not need SEB
- * 'ok'       request came from SEB with a key the admin allowed
+ * 'ok'       request came from SEB with the configuration of this exam
  * 'none'     no SEB headers at all (normal browser)
- * 'mismatch' SEB headers present but they do not match any allowed key
+ * 'mismatch' SEB headers present but they do not match this exam's configuration
+ *
+ * A request is accepted when its SEB hash equals one learned from the admin's own SEB for this very URL
+ * (see seb_learn_record), or equals sha256(URL + key) for a Config Key / Browser Exam Key pasted by the admin.
  */
 function seb_state(array $exam): string
 {
     if (!(int) ($exam['require_seb'] ?? 0)) {
         return 'off';
     }
-    $keys = preg_split('/[\s,;]+/', strtolower(trim((string) ($exam['seb_keys'] ?? ''))), -1, PREG_SPLIT_NO_EMPTY) ?: [];
+    $got = seb_request_hashes();
+    if (!$got) {
+        return 'none';
+    }
     $url = current_request_url();
-    $seen = false;
-    foreach (['HTTP_X_SAFEEXAMBROWSER_REQUESTHASH', 'HTTP_X_SAFEEXAMBROWSER_CONFIGKEYHASH'] as $h) {
-        $got = strtolower(trim((string) ($_SERVER[$h] ?? '')));
-        if ($got === '') {
-            continue;
+    $learned = seb_learned($exam)[$url] ?? [];
+    foreach ($got as $g) {
+        if (in_array($g, $learned, true)) {
+            return 'ok';
         }
-        $seen = true;
-        foreach ($keys as $k) {
-            if (hash_equals(hash('sha256', $url . $k), $got)) {
+    }
+    $keys = preg_split('/[\\s,;]+/', strtolower(trim((string) ($exam['seb_keys'] ?? ''))), -1, PREG_SPLIT_NO_EMPTY) ?: [];
+    foreach ($keys as $k) {
+        foreach ($got as $g) {
+            if (hash_equals(hash('sha256', $url . $k), $g)) {
                 return 'ok';
             }
         }
     }
-    return $seen ? 'mismatch' : 'none';
+    return 'mismatch';
+}
+
+/* ---- learning: the admin opens the generated .seb file once, and the server remembers what that SEB sends ---- */
+
+/** The running learning session as [examId, until, ip] or null. Stored in the meta table. */
+function seb_learn_session(): ?array
+{
+    $v = q_val("SELECT v FROM meta WHERE k = 'seb_learn'");
+    if (!$v) {
+        return null;
+    }
+    [$eid, $until, $ip] = array_pad(explode('|', (string) $v, 3), 3, '');
+    return ((int) $until > time()) ? [(int) $eid, (int) $until, $ip] : null;
+}
+
+function seb_learn_start(int $examId): void
+{
+    q("DELETE FROM meta WHERE k = 'seb_learn'");
+    q("INSERT INTO meta(k, v) VALUES('seb_learn', ?)", [$examId . '|' . (time() + 900) . '|' . client_ip()]);
+}
+
+function seb_learn_stop(): void
+{
+    q("DELETE FROM meta WHERE k = 'seb_learn'");
+}
+
+/** Is this request the admin's SEB during a learning session for this exam? (same network address, SEB headers, within 15 min) */
+function seb_learn_active(?int $examId = null): bool
+{
+    $s = seb_learn_session();
+    return $s !== null && ($examId === null || $s[0] === $examId) && $s[2] === client_ip() && seb_request_hashes() !== [];
+}
+
+/** Remember the SEB hashes of the current request for the exam being learned. Returns true when something was stored. */
+function seb_learn_record(): bool
+{
+    if (!seb_learn_active()) {
+        return false;
+    }
+    $s = seb_learn_session();
+    $exam = get_exam($s[0]);
+    if (!$exam) {
+        return false;
+    }
+    $map = seb_learned($exam);
+    $url = current_request_url();
+    $map[$url] = array_values(array_unique(array_merge($map[$url] ?? [], seb_request_hashes())));
+    q('UPDATE exams SET seb_learned = ? WHERE id = ?', [json_encode($map), $s[0]]);
+    return true;
+}
+
+/** Page that sends the admin's SEB on to the next address of the learning chain. */
+function seb_learn_page(string $nextUrl, string $text): never
+{
+    header('Content-Type: text/html; charset=utf-8');
+    echo '<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="refresh" content="1;url=' . htmlspecialchars($nextUrl, ENT_QUOTES) . '">'
+        . '<title>Safe Exam Browser setup</title></head><body style="font-family:Arial,sans-serif;padding:40px"><h2>Safe Exam Browser setup</h2><p>'
+        . htmlspecialchars($text) . '</p></body></html>';
+    exit;
+}
+
+function seb_start_url(array $exam): string
+{
+    return exam_open_link($exam) ?? full_url('seb_start.php?x=' . (int) $exam['id']);
+}
+
+/** Build the .seb file (gzip of the "plnd" prefix + plist XML). Settings names follow the SEB configuration key specification. */
+function seb_build_config(array $exam, string $quitPassword = ''): string
+{
+    $set = [
+        'startURL' => seb_start_url($exam),
+        'sebConfigPurpose' => 0,
+        'sendBrowserExamKey' => true,
+        'browserViewMode' => 1,
+        'browserWindowWebView' => 3,
+        'allowQuit' => true,
+        'hashedQuitPassword' => $quitPassword !== '' ? hash('sha256', $quitPassword) : '',
+        'enableAltTab' => false, 'enableAltEsc' => false, 'enableCtrlEsc' => false, 'enableAltF4' => false,
+        'enableF1' => false, 'enableF2' => false, 'enableF3' => false, 'enableF4' => false, 'enableF5' => false, 'enableF6' => false,
+        'enableF7' => false, 'enableF8' => false, 'enableF9' => false, 'enableF10' => false, 'enableF11' => false, 'enableF12' => false,
+        'enableRightMouse' => false, 'enablePrintScreen' => false,
+        'allowVirtualMachine' => false, 'allowScreenSharing' => false, 'allowSiri' => false, 'allowDictation' => false,
+        'allowSwitchToApplications' => false, 'allowSpellCheck' => false, 'allowDeveloperConsole' => false,
+        'allowBrowsingBackForward' => false, 'allowDownUploads' => false, 'newBrowserWindowByLinkPolicy' => 0,
+        'allowedDisplaysMaxNumber' => 1, 'allowedDisplaysIgnoreFailure' => false,
+        'detectStoppedProcess' => true, 'enableLogging' => false, 'URLFilterEnableContentFilter' => false,
+    ];
+    ksort($set);
+    $x = '<?xml version="1.0" encoding="UTF-8"?>' . "\n"
+        . '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">' . "\n<plist version=\"1.0\">\n<dict>\n";
+    foreach ($set as $k => $v) {
+        $x .= '  <key>' . htmlspecialchars($k, ENT_XML1) . "</key>\n  ";
+        $x .= is_bool($v) ? ($v ? '<true/>' : '<false/>') : (is_int($v) ? '<integer>' . $v . '</integer>' : '<string>' . htmlspecialchars((string) $v, ENT_XML1) . '</string>');
+        $x .= "\n";
+    }
+    return (string) gzencode('plnd' . $x . "</dict>\n</plist>\n", 9);
 }
 
 function seb_config_path(int $examId): string
@@ -835,12 +958,12 @@ function exam_open_link(array $exam): ?string
  * Stops the page with an explanation when the candidate uses a browser the exam does not accept or is not inside
  * Safe Exam Browser. $copyLink is the address the candidate should paste into the right browser.
  */
-function exam_gate(array $exam, string $copyLink, string $backUrl = ''): void
+function exam_gate(array $exam, string $copyLink, string $backUrl = '', bool $checkSeb = true): void
 {
     $problem = null;
     if (!browser_ok($exam)) {
         $problem = 'browser';
-    } else {
+    } elseif ($checkSeb) {
         $seb = seb_state($exam);
         if ($seb !== 'ok' && $seb !== 'off') {
             $problem = 'seb:' . $seb;
